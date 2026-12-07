@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Duncan_kyalo Open-Meteo Analytics & Forecasting</title>
+  <title>Duncan_kyaloOpen-Meteo Analytics & Forecasting</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -133,10 +133,7 @@
         <div class="px-4 py-2 bg-slate-900 border-t border-slate-800 flex items-center gap-4 text-xs">
           <button id="play-btn" type="button" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 font-medium">▶ Play</button>
           <input id="time-slider" type="range" min="0" max="7" value="0" class="flex-1 accent-blue-500" />
-          <span id="frame-label" class="w-40 text-right font-mono text-slate-300">--</span>
-          <a id="tif-download" href="#" class="hidden px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">
-            ⬇ GeoTIFF
-          </a>
+          <span id="frame-label" class="w-48 text-right font-mono text-slate-300">--</span>
         </div>
       </section>
 
@@ -168,24 +165,19 @@
       rasterFrames: [],
       playTimer: null,
       lastSeriesData: null,
+      activeController: null,
     };
 
-    // 1. Initialize Leaflet Map (Esri Dark Gray Canvas — no API key, no 403)
     const map = L.map("map").setView([state.lat, state.lon], 6);
 
     L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
-      {
-        attribution: "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ",
-        maxZoom: 16,
-      }
+      { attribution: "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ", maxZoom: 16 }
     ).addTo(map);
 
     L.tileLayer(
       "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
-      {
-        maxZoom: 16,
-      }
+      { maxZoom: 16 }
     ).addTo(map);
 
     setTimeout(() => map.invalidateSize(), 200);
@@ -202,13 +194,13 @@
       refreshAll();
     });
 
-    // 2. Fetch & Render Time Series + Feature Importance
-    async function fetchTimeSeries() {
+    async function fetchTimeSeries(signal) {
       const url = `/api/timeseries/?lat=${state.lat}&lon=${state.lon}&horizon=${state.horizon}&variable=${state.variable}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal });
       const data = await res.json();
-      state.lastSeriesData = data;
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
+      state.lastSeriesData = data;
       document.getElementById("kpi-peak").textContent = data.meta.kpi_peak;
       document.getElementById("kpi-mean").textContent = data.meta.kpi_mean;
       document.getElementById("kpi-prob").textContent = data.meta.kpi_prob;
@@ -274,7 +266,7 @@
         });
       }
 
-      const darkLayout = {
+      Plotly.newPlot("timeseries-chart", traces, {
         paper_bgcolor: "transparent",
         plot_bgcolor: "transparent",
         font: { color: "#cbd5e1", size: 11 },
@@ -291,9 +283,7 @@
           yref: "paper",
           line: { color: "#ef4444", width: 1.5, dash: "dot" },
         }],
-      };
-
-      Plotly.newPlot("timeseries-chart", traces, darkLayout, { responsive: true });
+      }, { responsive: true });
 
       Plotly.newPlot("importance-chart", [{
         type: "bar",
@@ -311,13 +301,13 @@
       }, { responsive: true });
     }
 
-    // 3. Fetch & Render Raster Map Frames (centered on searched lat/lon)
-    async function fetchRasters() {
+    async function fetchRasters(signal) {
       const url = `/api/raster/?lat=${state.lat}&lon=${state.lon}&horizon=${state.horizon}&variable=${state.variable}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal });
       const data = await res.json();
-      state.rasterFrames = data.frames;
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
+      state.rasterFrames = data.frames;
       const slider = document.getElementById("time-slider");
       slider.max = Math.max(0, data.frames.length - 1);
       slider.value = 0;
@@ -336,29 +326,33 @@
       rasterOverlay.setUrl(frame.image_url);
       document.getElementById("frame-label").textContent = frame.label;
       document.getElementById("time-slider").value = idx;
-
-      const dlBtn = document.getElementById("tif-download");
-      if (frame.tif_url) {
-        dlBtn.href = frame.tif_url;
-        dlBtn.classList.remove("hidden");
-      } else {
-        dlBtn.classList.add("hidden");
-      }
     }
 
     async function refreshAll() {
+      if (state.activeController) state.activeController.abort();
+      state.activeController = new AbortController();
+      const { signal } = state.activeController;
+
       const btn = document.getElementById("sync-btn");
       btn.textContent = "Syncing...";
       btn.disabled = true;
+
       try {
-        await Promise.all([fetchTimeSeries(), fetchRasters()]);
+        await Promise.all([fetchTimeSeries(signal), fetchRasters(signal)]);
+      } catch (err) {
+        if (err.name !== "AbortError") {
+          console.error("Sync error:", err);
+          document.getElementById("frame-label").textContent = "Error: " + err.message.slice(0, 26);
+        }
       } finally {
-        btn.textContent = "Sync Forecast";
-        btn.disabled = false;
+        if (!signal.aborted) {
+          btn.textContent = "Sync Forecast";
+          btn.disabled = false;
+        }
       }
     }
 
-    // 4. Global Place Search (Open-Meteo Geocoding)
+    // Global Place Search
     const searchInput = document.getElementById("place-search");
     const resultsBox = document.getElementById("search-results");
     let searchTimer = null;
@@ -374,12 +368,10 @@
         const res = await fetch(`/api/geocode/?q=${encodeURIComponent(q)}`);
         const data = await res.json();
         resultsBox.innerHTML = "";
-
         if (!data.results.length) {
           resultsBox.classList.add("hidden");
           return;
         }
-
         data.results.forEach((place) => {
           const li = document.createElement("li");
           li.className = "px-3 py-2 hover:bg-slate-800 cursor-pointer border-b border-slate-800 last:border-0";
@@ -399,7 +391,6 @@
           });
           resultsBox.appendChild(li);
         });
-
         resultsBox.classList.remove("hidden");
       }, 300);
     });
@@ -410,7 +401,6 @@
       }
     });
 
-    // 5. Remaining Controls
     document.getElementById("sync-btn").addEventListener("click", refreshAll);
 
     document.querySelectorAll(".horizon-btn").forEach((btn) => {
@@ -455,7 +445,7 @@
         e.target.textContent = "⏸ Pause";
         state.playTimer = setInterval(() => {
           const slider = document.getElementById("time-slider");
-          const next = (parseInt(slider.value, 10) + 1) % state.rasterFrames.length;
+          const next = (parseInt(slider.value, 10) + 1) % Math.max(1, state.rasterFrames.length);
           setRasterFrame(next);
         }, 700);
       }
