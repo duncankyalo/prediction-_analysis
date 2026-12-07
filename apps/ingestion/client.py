@@ -2,6 +2,8 @@ import openmeteo_requests
 import pandas as pd
 import requests_cache
 from retry_requests import retry
+import tempfile
+from pathlib import Path
 
 
 class OpenMeteoService:
@@ -22,7 +24,8 @@ class OpenMeteoService:
     ]
 
     def __init__(self, cache_expire_seconds: int = 1800):
-        cache_session = requests_cache.CachedSession(".openmeteo_cache", expire_after=cache_expire_seconds)
+        cache_path = str(Path(tempfile.gettempdir()) / "openmeteo_cache")
+        cache_session = requests_cache.CachedSession(cache_path, expire_after=cache_expire_seconds)
         retry_session = retry(cache_session, retries=5, backoff_factor=0.3)
         self.client = openmeteo_requests.Client(session=retry_session)
 
