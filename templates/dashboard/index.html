@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AeroCast ML — Open-Meteo Analytics & Forecasting</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+</head>
+<body
+  class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden"
+  data-lat="{{ default_lat|default:'-1.2921' }}"
+  data-lon="{{ default_lon|default:'36.8219' }}"
+>
+  <!-- TOP NAVBAR -->
+  <header class="h-14 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between gap-3 shrink-0">
+    <div class="flex items-center gap-3 shrink-0">
+      <div class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-white">AC</div>
+      <div>
+        <h1 class="text-sm font-semibold tracking-wide">AeroCast ML</h1>
+        <p class="text-[11px] text-slate-400">Open-Meteo • Global Residual ML • Spatial Rasters</p>
+      </div>
+    </div>
+
+    <!-- Global Place Search -->
+    <div class="relative w-64">
+      <input
+        id="place-search"
+        type="text"
+        placeholder="Search any city or country..."
+        autocomplete="off"
+        class="w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-1.5 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500"
+      />
+      <ul
+        id="search-results"
+        class="hidden absolute left-0 right-0 mt-1 bg-slate-900 border border-slate-700 rounded-md shadow-xl z-50 max-h-60 overflow-y-auto text-xs"
+      ></ul>
+    </div>
+
+    <!-- Horizon Switcher -->
+    <div class="flex items-center gap-1 bg-slate-800 p-1 rounded-lg text-xs shrink-0">
+      <button data-horizon="hours" class="horizon-btn px-3 py-1 rounded-md text-slate-300 hover:text-white">Hours (48h)</button>
+      <button data-horizon="days" class="horizon-btn px-3 py-1 rounded-md bg-blue-600 text-white font-medium">Days (16d)</button>
+      <button data-horizon="seasonal" class="horizon-btn px-3 py-1 rounded-md text-slate-300 hover:text-white">Weeks–Months</button>
+      <button data-horizon="climate" class="horizon-btn px-3 py-1 rounded-md text-slate-300 hover:text-white">Years (2050)</button>
+    </div>
+
+    <div class="flex items-center gap-2 text-xs shrink-0">
+      <span id="coord-badge" class="px-2.5 py-1 rounded bg-slate-800 border border-slate-700 text-slate-300">
+        📍 {{ default_lat|default:"-1.2921" }}, {{ default_lon|default:"36.8219" }}
+      </span>
+      <button id="sync-btn" type="button" class="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 font-medium">
+        Sync Forecast
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN WORKSPACE -->
+  <div class="flex flex-1 overflow-hidden">
+    <!-- LEFT SIDEBAR -->
+    <aside class="w-72 bg-slate-900 border-r border-slate-800 p-4 flex flex-col gap-5 overflow-y-auto shrink-0">
+      <div>
+        <label for="variable-select" class="text-xs font-semibold uppercase tracking-wider text-slate-400">Variable</label>
+        <select id="variable-select" class="mt-2 w-full bg-slate-800 border border-slate-700 rounded-md px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+          <option value="temperature">Temperature (2m)</option>
+          <option value="precipitation">Precipitation</option>
+          <option value="wind">Wind Speed (10m)</option>
+        </select>
+      </div>
+
+      <div>
+        <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Chart Layers</span>
+        <div class="mt-2 space-y-2 text-sm">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" id="toggle-ml" checked class="accent-blue-500" />
+            <span>ML Corrected (P50)</span>
+          </label>
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" id="toggle-raw" checked class="accent-slate-400" />
+            <span>Open-Meteo Raw</span>
+          </label>
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" id="toggle-bands" checked class="accent-blue-400" />
+            <span>P10–P90 Uncertainty</span>
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs text-slate-400 mb-1">
+          <span class="font-semibold uppercase tracking-wider">Raster Opacity</span>
+          <span id="opacity-label">70%</span>
+        </div>
+        <input id="opacity-slider" type="range" min="0" max="100" value="70" class="w-full accent-blue-500" />
+      </div>
+
+      <div class="mt-auto bg-slate-800/70 border border-slate-700/80 rounded-lg p-3 text-xs space-y-1.5">
+        <div class="font-semibold text-slate-200">Data & ML Pipeline</div>
+        <div class="flex justify-between text-slate-400"><span>Source:</span><span class="text-emerald-400">Live Open-Meteo</span></div>
+        <div class="flex justify-between text-slate-400"><span>Cleaning:</span><span class="text-emerald-400">UTC + Outlier Filter</span></div>
+        <div class="flex justify-between text-slate-400"><span>Model:</span><span class="text-blue-400">Global Residual LGBM</span></div>
+        <p class="text-[11px] text-slate-500 pt-1">Search any place above or click anywhere on the map to update.</p>
+      </div>
+    </aside>
+
+    <!-- RIGHT CONTENT -->
+    <main class="flex-1 flex flex-col overflow-y-auto p-3 gap-3">
+      <!-- KPI STRIP -->
+      <div class="grid grid-cols-4 gap-3 shrink-0">
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-3">
+          <div class="text-xs text-slate-400">Projected Peak</div>
+          <div id="kpi-peak" class="text-xl font-bold text-white mt-0.5">--</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-3">
+          <div class="text-xs text-slate-400">Horizon Mean</div>
+          <div id="kpi-mean" class="text-xl font-bold text-blue-400 mt-0.5">--</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-3">
+          <div class="text-xs text-slate-400">Signal / Risk</div>
+          <div id="kpi-prob" class="text-xl font-bold text-amber-400 mt-0.5">--</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-3">
+          <div class="text-xs text-slate-400">Backtest Error (MAE)</div>
+          <div id="kpi-mae" class="text-xl font-bold text-emerald-400 mt-0.5">--</div>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE RASTER MAP -->
+      <section class="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden flex flex-col shrink-0">
+        <div id="map" class="h-64 w-full z-0"></div>
+        <div class="px-4 py-2 bg-slate-900 border-t border-slate-800 flex items-center gap-4 text-xs">
+          <button id="play-btn" type="button" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 font-medium">▶ Play</button>
+          <input id="time-slider" type="range" min="0" max="7" value="0" class="flex-1 accent-blue-500" />
+          <span id="frame-label" class="w-40 text-right font-mono text-slate-300">--</span>
+          <a id="tif-download" href="#" class="hidden px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">
+            ⬇ GeoTIFF
+          </a>
+        </div>
+      </section>
+
+      <!-- ANALYTICAL CHARTS -->
+      <section class="grid grid-cols-1 lg:grid-cols-3 gap-3 flex-1 min-h-[260px]">
+        <div class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-lg p-3 flex flex-col">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            Cleaned Recent History vs. ML Residual Projection (P10 / P50 / P90)
+          </div>
+          <div id="timeseries-chart" class="flex-1 w-full"></div>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-3 flex flex-col">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">
+            ML Feature Importance
+          </div>
+          <div id="importance-chart" class="flex-1 w-full"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      lat: parseFloat(document.body.dataset.lat),
+      lon: parseFloat(document.body.dataset.lon),
+      horizon: "days",
+      variable: "temperature",
+      rasterFrames: [],
+      playTimer: null,
+      lastSeriesData: null,
+    };
+
+    // 1. Initialize Leaflet Map (Esri Dark Gray Canvas — no API key, no 403)
+    const map = L.map("map").setView([state.lat, state.lon], 6);
+
+    L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+      {
+        attribution: "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ",
+        maxZoom: 16,
+      }
+    ).addTo(map);
+
+    L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      {
+        maxZoom: 16,
+      }
+    ).addTo(map);
+
+    setTimeout(() => map.invalidateSize(), 200);
+
+    const marker = L.marker([state.lat, state.lon]).addTo(map);
+    let rasterOverlay = null;
+
+    map.on("click", (e) => {
+      state.lat = e.latlng.lat;
+      state.lon = e.latlng.lng;
+      marker.setLatLng([state.lat, state.lon]);
+      document.getElementById("coord-badge").textContent =
+        `📍 ${state.lat.toFixed(4)}, ${state.lon.toFixed(4)}`;
+      refreshAll();
+    });
+
+    // 2. Fetch & Render Time Series + Feature Importance
+    async function fetchTimeSeries() {
+      const url = `/api/timeseries/?lat=${state.lat}&lon=${state.lon}&horizon=${state.horizon}&variable=${state.variable}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      state.lastSeriesData = data;
+
+      document.getElementById("kpi-peak").textContent = data.meta.kpi_peak;
+      document.getElementById("kpi-mean").textContent = data.meta.kpi_mean;
+      document.getElementById("kpi-prob").textContent = data.meta.kpi_prob;
+      document.getElementById("kpi-mae").textContent = data.meta.kpi_mae;
+
+      renderCharts(data);
+    }
+
+    function renderCharts(data) {
+      const showML = document.getElementById("toggle-ml").checked;
+      const showRaw = document.getElementById("toggle-raw").checked;
+      const showBands = document.getElementById("toggle-bands").checked;
+
+      const traces = [];
+
+      if (showBands) {
+        traces.push({
+          x: data.future.timestamps,
+          y: data.future.ml_p90,
+          mode: "lines",
+          line: { width: 0 },
+          showlegend: false,
+          hoverinfo: "skip",
+        });
+        traces.push({
+          x: data.future.timestamps,
+          y: data.future.ml_p10,
+          mode: "lines",
+          fill: "tonexty",
+          fillcolor: "rgba(59, 130, 246, 0.20)",
+          line: { width: 0 },
+          name: "P10–P90 Band",
+        });
+      }
+
+      traces.push({
+        x: data.past.timestamps,
+        y: data.past.actuals,
+        mode: "lines+markers",
+        marker: { size: 4 },
+        line: { color: "#e2e8f0", width: 2 },
+        name: "Recent Cleaned",
+      });
+
+      if (showRaw) {
+        traces.push({
+          x: data.future.timestamps,
+          y: data.future.openmeteo_raw,
+          mode: "lines",
+          line: { color: "#94a3b8", width: 1.5, dash: "dash" },
+          name: "Open-Meteo Raw",
+        });
+      }
+
+      if (showML) {
+        traces.push({
+          x: data.future.timestamps,
+          y: data.future.ml_p50,
+          mode: "lines+markers",
+          marker: { size: 4 },
+          line: { color: "#3b82f6", width: 2.5 },
+          name: "ML Corrected (P50)",
+        });
+      }
+
+      const darkLayout = {
+        paper_bgcolor: "transparent",
+        plot_bgcolor: "transparent",
+        font: { color: "#cbd5e1", size: 11 },
+        margin: { t: 15, r: 15, b: 35, l: 45 },
+        xaxis: { gridcolor: "#1e293b" },
+        yaxis: { gridcolor: "#1e293b", title: data.meta.unit },
+        legend: { orientation: "h", y: 1.12 },
+        shapes: [{
+          type: "line",
+          x0: data.meta.now,
+          x1: data.meta.now,
+          y0: 0,
+          y1: 1,
+          yref: "paper",
+          line: { color: "#ef4444", width: 1.5, dash: "dot" },
+        }],
+      };
+
+      Plotly.newPlot("timeseries-chart", traces, darkLayout, { responsive: true });
+
+      Plotly.newPlot("importance-chart", [{
+        type: "bar",
+        orientation: "h",
+        x: data.feature_importance.scores.slice().reverse(),
+        y: data.feature_importance.features.slice().reverse(),
+        marker: { color: "#3b82f6" },
+      }], {
+        paper_bgcolor: "transparent",
+        plot_bgcolor: "transparent",
+        font: { color: "#cbd5e1", size: 11 },
+        margin: { t: 10, r: 15, b: 30, l: 10 },
+        xaxis: { gridcolor: "#1e293b" },
+        yaxis: { automargin: true },
+      }, { responsive: true });
+    }
+
+    // 3. Fetch & Render Raster Map Frames (centered on searched lat/lon)
+    async function fetchRasters() {
+      const url = `/api/raster/?lat=${state.lat}&lon=${state.lon}&horizon=${state.horizon}&variable=${state.variable}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      state.rasterFrames = data.frames;
+
+      const slider = document.getElementById("time-slider");
+      slider.max = Math.max(0, data.frames.length - 1);
+      slider.value = 0;
+
+      if (rasterOverlay) map.removeLayer(rasterOverlay);
+      if (data.frames.length > 0) {
+        const opacity = document.getElementById("opacity-slider").value / 100;
+        rasterOverlay = L.imageOverlay(data.frames[0].image_url, data.bounds, { opacity }).addTo(map);
+        setRasterFrame(0);
+      }
+    }
+
+    function setRasterFrame(idx) {
+      const frame = state.rasterFrames[idx];
+      if (!frame || !rasterOverlay) return;
+      rasterOverlay.setUrl(frame.image_url);
+      document.getElementById("frame-label").textContent = frame.label;
+      document.getElementById("time-slider").value = idx;
+
+      const dlBtn = document.getElementById("tif-download");
+      if (frame.tif_url) {
+        dlBtn.href = frame.tif_url;
+        dlBtn.classList.remove("hidden");
+      } else {
+        dlBtn.classList.add("hidden");
+      }
+    }
+
+    async function refreshAll() {
+      const btn = document.getElementById("sync-btn");
+      btn.textContent = "Syncing...";
+      btn.disabled = true;
+      try {
+        await Promise.all([fetchTimeSeries(), fetchRasters()]);
+      } finally {
+        btn.textContent = "Sync Forecast";
+        btn.disabled = false;
+      }
+    }
+
+    // 4. Global Place Search (Open-Meteo Geocoding)
+    const searchInput = document.getElementById("place-search");
+    const resultsBox = document.getElementById("search-results");
+    let searchTimer = null;
+
+    searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      const q = searchInput.value.trim();
+      if (q.length < 2) {
+        resultsBox.classList.add("hidden");
+        return;
+      }
+      searchTimer = setTimeout(async () => {
+        const res = await fetch(`/api/geocode/?q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        resultsBox.innerHTML = "";
+
+        if (!data.results.length) {
+          resultsBox.classList.add("hidden");
+          return;
+        }
+
+        data.results.forEach((place) => {
+          const li = document.createElement("li");
+          li.className = "px-3 py-2 hover:bg-slate-800 cursor-pointer border-b border-slate-800 last:border-0";
+          const sub = [place.admin1, place.country].filter(Boolean).join(", ");
+          li.innerHTML = `<div class="font-medium text-slate-100">${place.name}</div><div class="text-[11px] text-slate-400">${sub}</div>`;
+          li.addEventListener("click", () => {
+            state.lat = place.lat;
+            state.lon = place.lon;
+            searchInput.value = `${place.name}${place.country ? ", " + place.country : ""}`;
+            resultsBox.classList.add("hidden");
+
+            marker.setLatLng([state.lat, state.lon]);
+            map.flyTo([state.lat, state.lon], 7);
+            document.getElementById("coord-badge").textContent =
+              `📍 ${place.name} (${state.lat.toFixed(2)}, ${state.lon.toFixed(2)})`;
+            refreshAll();
+          });
+          resultsBox.appendChild(li);
+        });
+
+        resultsBox.classList.remove("hidden");
+      }, 300);
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!searchInput.contains(e.target) && !resultsBox.contains(e.target)) {
+        resultsBox.classList.add("hidden");
+      }
+    });
+
+    // 5. Remaining Controls
+    document.getElementById("sync-btn").addEventListener("click", refreshAll);
+
+    document.querySelectorAll(".horizon-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".horizon-btn").forEach((b) => {
+          b.classList.remove("bg-blue-600", "text-white", "font-medium");
+          b.classList.add("text-slate-300");
+        });
+        btn.classList.add("bg-blue-600", "text-white", "font-medium");
+        state.horizon = btn.dataset.horizon;
+        refreshAll();
+      });
+    });
+
+    document.getElementById("variable-select").addEventListener("change", (e) => {
+      state.variable = e.target.value;
+      refreshAll();
+    });
+
+    ["toggle-ml", "toggle-raw", "toggle-bands"].forEach((id) => {
+      document.getElementById(id).addEventListener("change", () => {
+        if (state.lastSeriesData) renderCharts(state.lastSeriesData);
+      });
+    });
+
+    document.getElementById("opacity-slider").addEventListener("input", (e) => {
+      const val = e.target.value;
+      document.getElementById("opacity-label").textContent = `${val}%`;
+      if (rasterOverlay) rasterOverlay.setOpacity(val / 100);
+    });
+
+    document.getElementById("time-slider").addEventListener("input", (e) => {
+      setRasterFrame(parseInt(e.target.value, 10));
+    });
+
+    document.getElementById("play-btn").addEventListener("click", (e) => {
+      if (state.playTimer) {
+        clearInterval(state.playTimer);
+        state.playTimer = null;
+        e.target.textContent = "▶ Play";
+      } else {
+        e.target.textContent = "⏸ Pause";
+        state.playTimer = setInterval(() => {
+          const slider = document.getElementById("time-slider");
+          const next = (parseInt(slider.value, 10) + 1) % state.rasterFrames.length;
+          setRasterFrame(next);
+        }, 700);
+      }
+    });
+
+    refreshAll();
+  </script>
+</body>
+</html>
